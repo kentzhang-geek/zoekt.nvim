@@ -142,7 +142,8 @@ actions.search_code = function(query)
             if file.LineMatches then
               for _, match in ipairs(file.LineMatches) do
                 match_count = match_count + 1
-                local line_num = match.LineNumber or "?"
+                local line_num = match.LineNumber
+                if not line_num or line_num < 1 then line_num = 1 end
                 
                 -- Decode base64 line content if present
                 local line_text = match.Line or ""
@@ -158,7 +159,7 @@ actions.search_code = function(query)
                 
                 local match_entry = {
                   filename = file.FileName,
-                  line_number = tonumber(line_num),
+                  line_number = line_num,
                   content = decoded
                 }
                 
@@ -286,6 +287,7 @@ actions.search_code_buffer = function(query)
               for _, match in ipairs(file.LineMatches) do
                 match_count = match_count + 1
                 local line_num = match.LineNumber
+                if not line_num or line_num < 1 then line_num = 1 end
                 
                 -- Decode base64 line content if present
                 local line_text = match.Line or ""
