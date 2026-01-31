@@ -193,6 +193,154 @@ actions.search_code = function(query)
   })
 end
 
+-- Function to perform search and display results in a buffer
+actions.search_code_buffer = function(query)
+  -- If no query provided, ask the user
+  if not query or query == "" then
+    vim.ui.input({ prompt = "Search code (Buffer): " }, function(input)
+      if input and input ~= "" then
+        actions.search_code_buffer(input)
+      end
+    end)
+    return
+  end
+
+  -- Apply prefix to query if set
+  local full_query = query
+  if config.QueryPrefix and config.QueryPrefix ~= "" then
+    full_query = config.QueryPrefix .. " " .. query
+  end
+
+  -- Show searching indicator
+  local notify_id = vim.notify("Searching for: " .. full_query, vim.log.levels.INFO)
+
+  -- Get zoekt server URL from config
+  local zoekt_url = config.server_url or "http://localhost:6070"
+  local api_endpoint = zoekt_url .. "/api/search"
+
+  -- Prepare POST request data
+  local post_data = {
+    Q = full_query
+  }
+
+  -- Perform API request
+  curl.post({
+    url = api_endpoint,
+    body = json.encode(post_data),
+    headers = {
+      ["Content-Type"] = "application/json",
+    },
+    timeout = config.curl_timeout,
+    callback = function(response)
+      -- Schedule to run on the main Neovim thread
+      vim.schedule(function()
+        -- Clear the searching notification
+        vim.notify("Search complete", vim.log.levels.INFO, {
+          replace = notify_id
+        })
+        
+        if response.status ~= 200 then
+          vim.notify("Error: Could not connect to Zoekt server. Status: " .. 
+            (response.status or "unknown"), vim.log.levels.ERROR)
+          return
+        end
+
+        -- Parse JSON response
+        local ok, results = pcall(json.decode, response.body)
+        if not ok or not results then
+          vim.notify("Error parsing search results", vim.log.levels.ERROR)
+          return
+        end
+        
+        -- Create a new buffer for results
+        local buf_name = "[Zoekt Search] " .. full_query
+        
+        -- Delete existing buffer with same name if it exists
+        local existing_buf = vim.fn.bufnr(buf_name)
+        if existing_buf ~= -1 then
+           -- delete buffer if it is valid
+           if vim.api.nvim_buf_is_valid(existing_buf) then
+               vim.api.nvim_buf_delete(existing_buf, { force = true })
+           end
+        end
+
+        local buf = vim.api.nvim_create_buf(false, true)
+        vim.api.nvim_buf_set_name(buf, buf_name)
+        vim.api.nvim_buf_set_option(buf, 'buftype', 'nofile')
+        vim.api.nvim_buf_set_option(buf, 'swapfile', false)
+        vim.api.nvim_buf_set_option(buf, 'filetype', 'zoekt')
+        
+        local lines = {}
+        local matches = {} -- Store match data for jumping
+
+        -- Check if we have file results
+        if results.Result and results.Result.Files and #results.Result.Files > 0 then
+          local match_count = 0
+          
+          table.insert(lines, "Search results for: " .. full_query)
+          table.insert(lines, "Matches: " .. results.Result.MatchCount .. " in " .. #results.Result.Files .. " files")
+          table.insert(lines, "") -- Empty line
+          
+          for _, file in ipairs(results.Result.Files) do
+            if file.LineMatches then
+              for _, match in ipairs(file.LineMatches) do
+                match_count = match_count + 1
+                local line_num = match.LineNumber
+                
+                -- Decode base64 line content if present
+                local line_text = match.Line or ""
+                local decoded = ""
+                
+                if line_text ~= "" then
+                  decoded = base64.decode(line_text) or "[Failed to decode content]"
+                  decoded = decoded:gsub("[\r\n]+$", "")
+                  decoded = decoded:gsub("[\r\n]+", " … ")
+                end
+                
+                local display_line = string.format("%s:%d: %s", file.FileName, line_num, decoded)
+                table.insert(lines, display_line)
+                
+                -- Store match info keyed by line number (1-based)
+                matches[#lines] = {
+                  filename = file.FileName,
+                  line_number = line_num
+                }
+              end
+            end
+          end
+        else
+          table.insert(lines, "No results found for: " .. full_query)
+        end
+        
+        -- Set buffer lines
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+        
+        -- Switch to the new buffer
+        vim.cmd("buffer " .. buf)
+        
+        -- Keybindings
+        -- 'q' to close
+        vim.keymap.set('n', 'q', '<cmd>bd<CR>', { buffer = buf, silent = true })
+        
+        -- 'Enter' to jump
+        vim.keymap.set('n', '<CR>', function()
+            local cursor_line = vim.api.nvim_win_get_cursor(0)[1]
+            local match = matches[cursor_line]
+            if match then
+                -- Use textDocument/definition style jump? Or just edit
+                vim.cmd("edit " .. vim.fn.fnameescape(match.filename))
+                vim.api.nvim_win_set_cursor(0, {match.line_number, 0})
+                vim.cmd("normal! zz")
+            else
+                -- Ignore clicks on headers
+            end
+        end, { buffer = buf, silent = true })
+        
+      end)
+    end
+  })
+end
+
 -- Setup function to initialize the plugin
 function M.setup(opts)
   -- Merge user options with defaults
@@ -208,6 +356,10 @@ function M.setup(opts)
   vim.api.nvim_create_user_command('ZoektSearch', function(cmd_opts)
     actions.search_code(cmd_opts.args)
   end, { nargs = "?", desc = "Search code using Zoekt" })
+
+  vim.api.nvim_create_user_command('ZoektSearchBuffer', function(cmd_opts)
+    actions.search_code_buffer(cmd_opts.args)
+  end, { nargs = "?", desc = "Search code using Zoekt and show results in a buffer" })
 
   vim.api.nvim_create_user_command('ZoektSetQueryPrefix', function(cmd_opts)
     actions.set_query_prefix(cmd_opts.args)
