@@ -265,7 +265,7 @@ actions.search_code_buffer = function(query)
            end
         end
 
-        local buf = vim.api.nvim_create_buf(false, true)
+        local buf = vim.api.nvim_create_buf(true, true)
         vim.api.nvim_buf_set_name(buf, buf_name)
         vim.api.nvim_buf_set_option(buf, 'buftype', 'nofile')
         vim.api.nvim_buf_set_option(buf, 'swapfile', false)
