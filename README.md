@@ -14,7 +14,7 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
     server_url = "http://localhost:6070",
     curl_timeout = 8000,
     SearchFilter = "", -- e.g. "f:main" to filter by filename
-    SelectedRepo = "", -- e.g. "my-repo" to restrict search to one repository
+    SelectedRepos = {}, -- e.g. { "repo-a", "repo-b" } to restrict search to specific repositories
   },
 }
 ```
@@ -28,7 +28,7 @@ You can configure the plugin by passing options to the `setup` function:
 | `server_url` | `http://localhost:6070` | The URL of your local Zoekt webserver. |
 | `curl_timeout` | `8000` | Timeout for API requests in milliseconds. |
 | `SearchFilter` | `""` | A default search filter prepended to all search queries. |
-| `SelectedRepo` | `""` | Active repository filter (`r:^<repo>$`) applied to all search queries. |
+| `SelectedRepos` | `{}` | Active repository filters (`r:^<repo>$` or `r:^(<repo1>|<repo2>)$`); empty searches all repositories. |
 
 ## Commands
 
@@ -49,9 +49,14 @@ Fetch and list all indexed repositories from the Zoekt server (`/api/list`).
 - **Usage**: `:ZoektListRepos`
 
 ### `ZoektSelectRepo`
-Select a repository filter for subsequent searches (or choose `All Repositories` to clear the filter).
-- **Usage**: `:ZoektSelectRepo [repo]`
-- If called without arguments, fetches repositories from `/api/list` and prompts for selection.
+Select one or more repository filters for subsequent searches (or choose `All Repositories (None)` to search all).
+- **Usage**: `:ZoektSelectRepo [repo1,repo2 | none]`
+- If called without arguments, fetches repositories from `/api/list` and opens a multi-select checklist popup:
+  - `<Space>` / `<Tab>`: Toggle repository selection (supports selecting multiple repositories).
+  - `<CR>`: Confirm selection (or quickly select the item under cursor if nothing was toggled).
+  - `a`: Toggle select all / clear all.
+  - `c`: Clear selection (`All Repositories`).
+  - `q` / `<Esc>`: Cancel.
 
 ### `ZoektSetSearchFilter`
 Set a persistent search filter for all subsequent searches (e.g., to restrict search to specific file types or paths).

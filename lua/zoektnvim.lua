@@ -16,10 +16,65 @@ local function get_server_url()
   return (url:gsub("/+$", ""))
 end
 
+local function normalize_repos(repos)
+  local list = {}
+  local seen = {}
+
+  local function add_name(name)
+    if type(name) ~= "string" then
+      return
+    end
+    local trimmed = vim.trim(name)
+    if trimmed ~= "" and not seen[trimmed] then
+      seen[trimmed] = true
+      table.insert(list, trimmed)
+    end
+  end
+
+  if type(repos) == "string" then
+    local trimmed = vim.trim(repos)
+    local lower = trimmed:lower()
+    if trimmed ~= "" and lower ~= "none" and lower ~= "all" then
+      for token in trimmed:gmatch("[^,%s]+") do
+        add_name(token)
+      end
+    end
+  elseif type(repos) == "table" then
+    for _, item in ipairs(repos) do
+      add_name(item)
+    end
+  end
+
+  return list
+end
+
+local function get_selected_repos()
+  if type(config.SelectedRepos) ~= "table" then
+    config.SelectedRepos = normalize_repos(config.SelectedRepos)
+  end
+  return config.SelectedRepos
+end
+
+local function build_repo_filter(repos)
+  local list = repos or get_selected_repos()
+  if #list == 0 then
+    return ""
+  end
+  if #list == 1 then
+    return "r:^" .. escape_regex(list[1]) .. "$"
+  end
+  local escaped = {}
+  for _, name in ipairs(list) do
+    table.insert(escaped, escape_regex(name))
+  end
+  return "r:^(" .. table.concat(escaped, "|") .. ")$"
+end
+
 local function build_scope_text()
   local scope_parts = {}
-  if config.SelectedRepo and config.SelectedRepo ~= "" then
-    table.insert(scope_parts, "r:^" .. escape_regex(config.SelectedRepo) .. "$")
+  local repo_filter = build_repo_filter()
+  if repo_filter ~= "" then
+    table.insert(scope_parts, repo_filter)
   end
   if config.SearchFilter and config.SearchFilter ~= "" then
     table.insert(scope_parts, config.SearchFilter)
@@ -138,10 +193,15 @@ actions.list_repos = function(callback)
       return
     end
 
+    local active_set = {}
+    for _, name in ipairs(get_selected_repos()) do
+      active_set[name] = true
+    end
+
     vim.ui.select(repos, {
       prompt = "Zoekt Repositories (" .. #repos .. ")",
       format_item = function(repo)
-        if config.SelectedRepo and config.SelectedRepo ~= "" and repo == config.SelectedRepo then
+        if active_set[repo] then
           return repo .. " [active]"
         end
         return repo
@@ -150,11 +210,161 @@ actions.list_repos = function(callback)
   end)
 end
 
--- Function to select a repository filter for Zoekt searches
-actions.select_repo = function(repo)
-  if repo and repo ~= "" then
-    config.SelectedRepo = repo
-    vim.notify("Selected repository: '" .. repo .. "' (r:^" .. escape_regex(repo) .. "$)", vim.log.levels.INFO)
+local function notify_selected_repos(selected_list)
+  if #selected_list == 0 then
+    vim.notify("Repository filter cleared (All Repositories)", vim.log.levels.INFO)
+  else
+    local filter = build_repo_filter(selected_list)
+    vim.notify("Selected repositories: " .. table.concat(selected_list, ", ") .. " (" .. filter .. ")", vim.log.levels.INFO)
+  end
+end
+
+local function open_repo_multiselect(repos)
+  local selected = {}
+  for _, name in ipairs(get_selected_repos()) do
+    selected[name] = true
+  end
+  local dirty = false
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_option(buf, "buftype", "nofile")
+  vim.api.nvim_buf_set_option(buf, "bufhidden", "wipe")
+  vim.api.nvim_buf_set_option(buf, "swapfile", false)
+
+  local function count_selected()
+    local n = 0
+    for _, name in ipairs(repos) do
+      if selected[name] then
+        n = n + 1
+      end
+    end
+    return n
+  end
+
+  local function build_lines()
+    local lines = {}
+    local all_checked = count_selected() == 0
+    table.insert(lines, (all_checked and "[x] " or "[ ] ") .. "All Repositories (None - search all)")
+    for _, name in ipairs(repos) do
+      table.insert(lines, (selected[name] and "[x] " or "[ ] ") .. name)
+    end
+    return lines
+  end
+
+  local function render()
+    local lines = build_lines()
+    vim.api.nvim_buf_set_option(buf, "modifiable", true)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    vim.api.nvim_buf_set_option(buf, "modifiable", false)
+  end
+
+  local initial_lines = build_lines()
+  local max_line_width = 0
+  for _, line in ipairs(initial_lines) do
+    if #line > max_line_width then
+      max_line_width = #line
+    end
+  end
+
+  local title = " Zoekt Repo Select (Space/Tab: toggle, Enter: confirm, c: clear, q: cancel) "
+  local width = math.min(math.max(max_line_width + 4, #title + 2), math.max(20, math.floor(vim.o.columns * 0.85)))
+  local height = math.min(#initial_lines, math.max(1, math.floor(vim.o.lines * 0.6)))
+  local win_opts = {
+    relative = "editor",
+    width = width,
+    height = height,
+    col = math.floor((vim.o.columns - width) / 2),
+    row = math.floor((vim.o.lines - height) / 2),
+    border = "rounded",
+    style = "minimal",
+  }
+  if vim.fn.has("nvim-0.9") == 1 then
+    win_opts.title = title
+    win_opts.title_pos = "center"
+  end
+
+  render()
+  local win = vim.api.nvim_open_win(buf, true, win_opts)
+  vim.api.nvim_win_set_option(win, "cursorline", true)
+  vim.api.nvim_win_set_option(win, "wrap", false)
+
+  local function close_win()
+    if vim.api.nvim_win_is_valid(win) then
+      vim.api.nvim_win_close(win, true)
+    end
+  end
+
+  local function toggle_current(advance)
+    local row = vim.api.nvim_win_get_cursor(win)[1]
+    dirty = true
+    if row == 1 then
+      selected = {}
+    else
+      local repo_name = repos[row - 1]
+      if repo_name then
+        if selected[repo_name] then
+          selected[repo_name] = nil
+        else
+          selected[repo_name] = true
+        end
+      end
+    end
+    render()
+    if advance and row < #repos + 1 then
+      vim.api.nvim_win_set_cursor(win, { row + 1, 0 })
+    end
+  end
+
+  local function confirm()
+    local result = {}
+    if not dirty then
+      local row = vim.api.nvim_win_get_cursor(win)[1]
+      if row > 1 and repos[row - 1] then
+        table.insert(result, repos[row - 1])
+      end
+    else
+      for _, name in ipairs(repos) do
+        if selected[name] then
+          table.insert(result, name)
+        end
+      end
+    end
+    config.SelectedRepos = result
+    close_win()
+    notify_selected_repos(result)
+  end
+
+  local map_opts = { buffer = buf, silent = true, nowait = true }
+  vim.keymap.set("n", "<Space>", function() toggle_current(false) end, map_opts)
+  vim.keymap.set("n", "<Tab>", function() toggle_current(true) end, map_opts)
+  vim.keymap.set("n", "<CR>", confirm, map_opts)
+  vim.keymap.set("n", "c", function()
+    dirty = true
+    selected = {}
+    render()
+  end, map_opts)
+  vim.keymap.set("n", "a", function()
+    dirty = true
+    if count_selected() == #repos then
+      selected = {}
+    else
+      selected = {}
+      for _, name in ipairs(repos) do
+        selected[name] = true
+      end
+    end
+    render()
+  end, map_opts)
+  vim.keymap.set("n", "q", close_win, map_opts)
+  vim.keymap.set("n", "<Esc>", close_win, map_opts)
+end
+
+-- Function to select one or more repositories to filter Zoekt searches
+actions.select_repo = function(repo_arg)
+  if type(repo_arg) == "table" or (type(repo_arg) == "string" and vim.trim(repo_arg) ~= "") then
+    local normalized = normalize_repos(repo_arg)
+    config.SelectedRepos = normalized
+    notify_selected_repos(normalized)
     return
   end
 
@@ -166,35 +376,7 @@ actions.select_repo = function(repo)
     end
 
     vim.notify("Fetched " .. #repos .. " repositories", vim.log.levels.INFO, { replace = notify_id })
-
-    local items = {
-      { label = "All Repositories", description = "Clear repository filter", repo = "" },
-    }
-    for _, name in ipairs(repos) do
-      table.insert(items, {
-        label = name,
-        description = "r:^" .. escape_regex(name) .. "$",
-        repo = name,
-      })
-    end
-
-    vim.ui.select(items, {
-      prompt = "Select a Zoekt repository filter",
-      format_item = function(item)
-        local active = (item.repo == (config.SelectedRepo or "")) and " [active]" or ""
-        return item.label .. " (" .. item.description .. ")" .. active
-      end,
-    }, function(selection)
-      if not selection then
-        return
-      end
-      config.SelectedRepo = selection.repo
-      if selection.repo == "" then
-        vim.notify("Repository filter cleared (All Repositories)", vim.log.levels.INFO)
-      else
-        vim.notify("Selected repository: '" .. selection.repo .. "' (" .. selection.description .. ")", vim.log.levels.INFO)
-      end
-    end)
+    open_repo_multiselect(repos)
   end)
 end
 
@@ -210,8 +392,17 @@ actions.display_config = function()
   local config_items = {}
   
   for key, value in pairs(config) do
-    table.insert(config_items, { key = key, value = tostring(value) })
+    local formatted
+    if type(value) == "table" then
+      formatted = #value > 0 and table.concat(value, ", ") or "(all)"
+    else
+      formatted = tostring(value)
+    end
+    table.insert(config_items, { key = key, value = formatted })
   end
+  table.sort(config_items, function(a, b)
+    return a.key < b.key
+  end)
   
   vim.ui.select(config_items, {
     prompt = "Zoekt Configuration",
@@ -537,6 +728,12 @@ function M.setup(opts)
     for k, v in pairs(merged) do
       config[k] = v
     end
+    if opts.SelectedRepo ~= nil and opts.SelectedRepos == nil then
+      config.SelectedRepos = normalize_repos(opts.SelectedRepo)
+      config.SelectedRepo = nil
+    else
+      config.SelectedRepos = normalize_repos(config.SelectedRepos)
+    end
   end
 
   -- Add Neovim commands
@@ -562,7 +759,7 @@ function M.setup(opts)
 
   vim.api.nvim_create_user_command('ZoektSelectRepo', function(cmd_opts)
     actions.select_repo(cmd_opts.args)
-  end, { nargs = "?", desc = "Select a repository filter for Zoekt searches" })
+  end, { nargs = "*", desc = "Select one or more repository filters for Zoekt searches" })
   
   vim.api.nvim_create_user_command('ZoektDebug', function()
     actions.toggle_debug_mode()
