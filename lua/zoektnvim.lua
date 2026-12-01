@@ -6,22 +6,196 @@ local base64 = require'base64'
 local M = {}
 local actions = {}
 
--- Function to set search query prefix
-actions.set_query_prefix = function(prefix)
-  -- If no prefix provided, ask the user
-  if not prefix or prefix == "" then
-    vim.ui.input({ prompt = "Set search query prefix: ", default = config.QueryPrefix }, function(input)
-      if input then -- input can be empty to clear the prefix
-        config.QueryPrefix = input
-        vim.notify("Search query prefix set to: '" .. input .. "'", vim.log.levels.INFO)
+-- Escape regex special characters for exact Zoekt repo filter matching
+local function escape_regex(value)
+  return (value:gsub("([%.%*%+%?%^%$%{%}%(%)%|%[%]%\\])", "\\%1"))
+end
+
+local function get_server_url()
+  local url = config.server_url or "http://localhost:6070"
+  return (url:gsub("/+$", ""))
+end
+
+local function build_scope_text()
+  local scope_parts = {}
+  if config.SelectedRepo and config.SelectedRepo ~= "" then
+    table.insert(scope_parts, "r:^" .. escape_regex(config.SelectedRepo) .. "$")
+  end
+  if config.SearchFilter and config.SearchFilter ~= "" then
+    table.insert(scope_parts, config.SearchFilter)
+  end
+  return table.concat(scope_parts, " ")
+end
+
+local function build_full_query(query)
+  local scope_text = build_scope_text()
+  if scope_text ~= "" then
+    return scope_text .. " " .. query
+  end
+  return query
+end
+
+local function format_api_error(response, default_prefix)
+  local detail = tostring(response and response.status or "unknown")
+  if response and response.body and response.body ~= "" then
+    local ok, err_json = pcall(json.decode, response.body)
+    if ok and type(err_json) == "table" and err_json.Error and err_json.Error ~= "" then
+      detail = err_json.Error
+    end
+  end
+  return default_prefix .. detail
+end
+
+local function fetch_repositories(callback)
+  local api_endpoint = get_server_url() .. "/api/list"
+  local post_data = { Q = "" }
+
+  curl.post({
+    url = api_endpoint,
+    body = json.encode(post_data),
+    headers = {
+      ["Content-Type"] = "application/json",
+      ["Accept"] = "application/json",
+    },
+    timeout = config.curl_timeout,
+    on_error = function(err)
+      vim.schedule(function()
+        local msg = (type(err) == "table" and err.message) or tostring(err)
+        callback(nil, "Error: Could not list Zoekt repositories: " .. msg)
+      end)
+    end,
+    callback = function(response)
+      vim.schedule(function()
+        if response.status ~= 200 then
+          callback(nil, format_api_error(response, "Error: Could not list Zoekt repositories. Status: "))
+          return
+        end
+
+        local ok, data = pcall(json.decode, response.body)
+        if not ok or not data then
+          callback(nil, "Error parsing Zoekt repository list")
+          return
+        end
+
+        local raw_repos = (data.List and data.List.Repos) or data.Repos or {}
+        local repos = {}
+        for _, item in ipairs(raw_repos) do
+          local name = item.Repository and item.Repository.Name
+          if name and name ~= "" then
+            table.insert(repos, name)
+          end
+        end
+        table.sort(repos, function(a, b)
+          local al, bl = a:lower(), b:lower()
+          if al == bl then
+            return a < b
+          end
+          return al < bl
+        end)
+
+        callback(repos, nil)
+      end)
+    end,
+  })
+end
+
+-- Function to set search filter
+actions.set_search_filter = function(filter)
+  -- If no filter provided, ask the user
+  if not filter or filter == "" then
+    vim.ui.input({ prompt = "Set search filter: ", default = config.SearchFilter }, function(input)
+      if input then -- input can be empty to clear the filter
+        config.SearchFilter = input
+        vim.notify("Search filter set to: '" .. input .. "'", vim.log.levels.INFO)
       end
     end)
     return
   end
-  
-  -- Set the prefix directly if provided
-  config.QueryPrefix = prefix
-  vim.notify("Search query prefix set to: '" .. prefix .. "'", vim.log.levels.INFO)
+
+  -- Set the filter directly if provided
+  config.SearchFilter = filter
+  vim.notify("Search filter set to: '" .. filter .. "'", vim.log.levels.INFO)
+end
+
+-- Function to list indexed repositories from Zoekt /api/list
+actions.list_repos = function(callback)
+  if type(callback) == "function" then
+    fetch_repositories(callback)
+    return
+  end
+
+  local notify_id = vim.notify("Fetching Zoekt repositories...", vim.log.levels.INFO)
+  fetch_repositories(function(repos, err)
+    if err then
+      vim.notify(err, vim.log.levels.ERROR, { replace = notify_id })
+      return
+    end
+
+    vim.notify("Fetched " .. #repos .. " repositories", vim.log.levels.INFO, { replace = notify_id })
+
+    if #repos == 0 then
+      vim.notify("No repositories found in Zoekt", vim.log.levels.INFO)
+      return
+    end
+
+    vim.ui.select(repos, {
+      prompt = "Zoekt Repositories (" .. #repos .. ")",
+      format_item = function(repo)
+        if config.SelectedRepo and config.SelectedRepo ~= "" and repo == config.SelectedRepo then
+          return repo .. " [active]"
+        end
+        return repo
+      end,
+    }, function(_, _) end)
+  end)
+end
+
+-- Function to select a repository filter for Zoekt searches
+actions.select_repo = function(repo)
+  if repo and repo ~= "" then
+    config.SelectedRepo = repo
+    vim.notify("Selected repository: '" .. repo .. "' (r:^" .. escape_regex(repo) .. "$)", vim.log.levels.INFO)
+    return
+  end
+
+  local notify_id = vim.notify("Fetching Zoekt repositories...", vim.log.levels.INFO)
+  fetch_repositories(function(repos, err)
+    if err then
+      vim.notify(err, vim.log.levels.ERROR, { replace = notify_id })
+      return
+    end
+
+    vim.notify("Fetched " .. #repos .. " repositories", vim.log.levels.INFO, { replace = notify_id })
+
+    local items = {
+      { label = "All Repositories", description = "Clear repository filter", repo = "" },
+    }
+    for _, name in ipairs(repos) do
+      table.insert(items, {
+        label = name,
+        description = "r:^" .. escape_regex(name) .. "$",
+        repo = name,
+      })
+    end
+
+    vim.ui.select(items, {
+      prompt = "Select a Zoekt repository filter",
+      format_item = function(item)
+        local active = (item.repo == (config.SelectedRepo or "")) and " [active]" or ""
+        return item.label .. " (" .. item.description .. ")" .. active
+      end,
+    }, function(selection)
+      if not selection then
+        return
+      end
+      config.SelectedRepo = selection.repo
+      if selection.repo == "" then
+        vim.notify("Repository filter cleared (All Repositories)", vim.log.levels.INFO)
+      else
+        vim.notify("Selected repository: '" .. selection.repo .. "' (" .. selection.description .. ")", vim.log.levels.INFO)
+      end
+    end)
+  end)
 end
 
 -- Function to toggle debug mode
@@ -51,7 +225,9 @@ end
 actions.search_code = function(query)
   -- If no query provided, ask the user
   if not query or query == "" then
-    vim.ui.input({ prompt = "Search code: " }, function(input)
+    local scope_text = build_scope_text()
+    local prompt = scope_text ~= "" and ("Search code [" .. scope_text .. "]: ") or "Search code: "
+    vim.ui.input({ prompt = prompt }, function(input)
       if input and input ~= "" then
         actions.search_code(input)
       end
@@ -59,18 +235,14 @@ actions.search_code = function(query)
     return
   end
 
-  -- Apply prefix to query if set
-  local full_query = query
-  if config.QueryPrefix and config.QueryPrefix ~= "" then
-    full_query = config.QueryPrefix .. " " .. query
-  end
+  -- Apply repo filter and search filter to query if set
+  local full_query = build_full_query(query)
 
   -- Show searching indicator
   local notify_id = vim.notify("Searching for: " .. full_query, vim.log.levels.INFO)
 
   -- Get zoekt server URL from config
-  local zoekt_url = config.server_url or "http://localhost:6070"
-  local api_endpoint = zoekt_url .. "/api/search"
+  local api_endpoint = get_server_url() .. "/api/search"
 
   -- Prepare POST request data
   local post_data = {
@@ -83,8 +255,17 @@ actions.search_code = function(query)
     body = json.encode(post_data),
     headers = {
       ["Content-Type"] = "application/json",
+      ["Accept"] = "application/json",
     },
     timeout = config.curl_timeout,
+    on_error = function(err)
+      vim.schedule(function()
+        local msg = (type(err) == "table" and err.message) or tostring(err)
+        vim.notify("Error: Could not connect to Zoekt server: " .. msg, vim.log.levels.ERROR, {
+          replace = notify_id
+        })
+      end)
+    end,
     callback = function(response)
       -- Schedule to run on the main Neovim thread
       vim.schedule(function()
@@ -94,8 +275,7 @@ actions.search_code = function(query)
         })
         
         if response.status ~= 200 then
-          vim.notify("Error: Could not connect to Zoekt server. Status: " .. 
-            (response.status or "unknown"), vim.log.levels.ERROR)
+          vim.notify(format_api_error(response, "Error: Could not connect to Zoekt server. Status: "), vim.log.levels.ERROR)
           return
         end
 
@@ -198,7 +378,9 @@ end
 actions.search_code_buffer = function(query)
   -- If no query provided, ask the user
   if not query or query == "" then
-    vim.ui.input({ prompt = "Search code (Buffer): " }, function(input)
+    local scope_text = build_scope_text()
+    local prompt = scope_text ~= "" and ("Search code (Buffer) [" .. scope_text .. "]: ") or "Search code (Buffer): "
+    vim.ui.input({ prompt = prompt }, function(input)
       if input and input ~= "" then
         actions.search_code_buffer(input)
       end
@@ -206,18 +388,14 @@ actions.search_code_buffer = function(query)
     return
   end
 
-  -- Apply prefix to query if set
-  local full_query = query
-  if config.QueryPrefix and config.QueryPrefix ~= "" then
-    full_query = config.QueryPrefix .. " " .. query
-  end
+  -- Apply repo filter and search filter to query if set
+  local full_query = build_full_query(query)
 
   -- Show searching indicator
   local notify_id = vim.notify("Searching for: " .. full_query, vim.log.levels.INFO)
 
   -- Get zoekt server URL from config
-  local zoekt_url = config.server_url or "http://localhost:6070"
-  local api_endpoint = zoekt_url .. "/api/search"
+  local api_endpoint = get_server_url() .. "/api/search"
 
   -- Prepare POST request data
   local post_data = {
@@ -230,8 +408,17 @@ actions.search_code_buffer = function(query)
     body = json.encode(post_data),
     headers = {
       ["Content-Type"] = "application/json",
+      ["Accept"] = "application/json",
     },
     timeout = config.curl_timeout,
+    on_error = function(err)
+      vim.schedule(function()
+        local msg = (type(err) == "table" and err.message) or tostring(err)
+        vim.notify("Error: Could not connect to Zoekt server: " .. msg, vim.log.levels.ERROR, {
+          replace = notify_id
+        })
+      end)
+    end,
     callback = function(response)
       -- Schedule to run on the main Neovim thread
       vim.schedule(function()
@@ -241,8 +428,7 @@ actions.search_code_buffer = function(query)
         })
         
         if response.status ~= 200 then
-          vim.notify("Error: Could not connect to Zoekt server. Status: " .. 
-            (response.status or "unknown"), vim.log.levels.ERROR)
+          vim.notify(format_api_error(response, "Error: Could not connect to Zoekt server. Status: "), vim.log.levels.ERROR)
           return
         end
 
@@ -347,7 +533,10 @@ end
 function M.setup(opts)
   -- Merge user options with defaults
   if opts then
-    config = vim.tbl_deep_extend("force", config, opts)
+    local merged = vim.tbl_deep_extend("force", config, opts)
+    for k, v in pairs(merged) do
+      config[k] = v
+    end
   end
 
   -- Add Neovim commands
@@ -363,9 +552,17 @@ function M.setup(opts)
     actions.search_code_buffer(cmd_opts.args)
   end, { nargs = "?", desc = "Search code using Zoekt and show results in a buffer" })
 
-  vim.api.nvim_create_user_command('ZoektSetQueryPrefix', function(cmd_opts)
-    actions.set_query_prefix(cmd_opts.args)
-  end, { nargs = "?", desc = "Set prefix for all Zoekt search queries" })
+  vim.api.nvim_create_user_command('ZoektSetSearchFilter', function(cmd_opts)
+    actions.set_search_filter(cmd_opts.args)
+  end, { nargs = "?", desc = "Set search filter for all Zoekt search queries" })
+
+  vim.api.nvim_create_user_command('ZoektListRepos', function()
+    actions.list_repos()
+  end, { desc = "List indexed repositories from Zoekt" })
+
+  vim.api.nvim_create_user_command('ZoektSelectRepo', function(cmd_opts)
+    actions.select_repo(cmd_opts.args)
+  end, { nargs = "?", desc = "Select a repository filter for Zoekt searches" })
   
   vim.api.nvim_create_user_command('ZoektDebug', function()
     actions.toggle_debug_mode()

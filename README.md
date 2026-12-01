@@ -13,7 +13,8 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
     -- default configuration
     server_url = "http://localhost:6070",
     curl_timeout = 8000,
-    QueryPrefix = "", -- e.g. "f:main" to filter by filename
+    SearchFilter = "", -- e.g. "f:main" to filter by filename
+    SelectedRepo = "", -- e.g. "my-repo" to restrict search to one repository
   },
 }
 ```
@@ -23,10 +24,11 @@ Using [lazy.nvim](https://github.com/folke/lazy.nvim):
 You can configure the plugin by passing options to the `setup` function:
 
 | Option | Default | Description |
-|Params|---|---|
+|---|---|---|
 | `server_url` | `http://localhost:6070` | The URL of your local Zoekt webserver. |
 | `curl_timeout` | `8000` | Timeout for API requests in milliseconds. |
-| `QueryPrefix` | `""` | A default prefix prepended to all search queries. |
+| `SearchFilter` | `""` | A default search filter prepended to all search queries. |
+| `SelectedRepo` | `""` | Active repository filter (`r:^<repo>$`) applied to all search queries. |
 
 ## Commands
 
@@ -42,13 +44,22 @@ Perform a search and display results in a dedicated, disposable buffer.
   - `<CR>`: Jump to the selected match.
   - `q`: Close the results buffer.
 
-### `ZoektSetQueryPrefix`
-Set a persistent prefix for all subsequent searches (e.g., to restrict search to specific repositories or file types).
-- **Usage**: `:ZoektSetQueryPrefix [prefix]`
+### `ZoektListRepos`
+Fetch and list all indexed repositories from the Zoekt server (`/api/list`).
+- **Usage**: `:ZoektListRepos`
+
+### `ZoektSelectRepo`
+Select a repository filter for subsequent searches (or choose `All Repositories` to clear the filter).
+- **Usage**: `:ZoektSelectRepo [repo]`
+- If called without arguments, fetches repositories from `/api/list` and prompts for selection.
+
+### `ZoektSetSearchFilter`
+Set a persistent search filter for all subsequent searches (e.g., to restrict search to specific file types or paths).
+- **Usage**: `:ZoektSetSearchFilter [filter]`
 - If called without arguments, it prompts for input.
 
 ### `ZoektConfig`
-Display the current configuration settings in a notification.
+Display the current configuration settings in a selection list.
 
 ### `ZoektDebug`
 Toggle debug mode. When enabled, raw server responses are printed to a detailed window for troubleshooting.
