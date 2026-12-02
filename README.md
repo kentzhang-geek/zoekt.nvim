@@ -38,11 +38,21 @@ Perform a code search. Results are displayed in a selection UI (using `vim.ui.se
 - **Action**: Select a result to open the file at the matching line.
 
 ### `ZoektSearchBuffer`
-Perform a search and display results in a dedicated, disposable buffer.
+Perform a search and display highlighted results in a read-only buffer.
 - **Usage**: `:ZoektSearchBuffer [query]`
 - **Buffer Keybindings**:
-  - `<CR>`: Jump to the selected match.
+  - `<CR>`: Jump to the selected match line.
+  - `r`: Refresh the current search in-place.
   - `q`: Close the results buffer.
+
+### `ZoektFiles`
+Search files by filename/path using Zoekt (`f:<pattern>`), respecting active repository and search filters.
+- **Usage**: `:ZoektFiles [pattern]`
+- **Action**: Select a file to open it.
+
+### `ZoektCloseAll`
+Close all open Zoekt search result buffers.
+- **Usage**: `:ZoektCloseAll`
 
 ### `ZoektListRepos`
 Fetch and list all indexed repositories from the Zoekt server (`/api/list`).
