@@ -68,3 +68,7 @@ Display the current configuration settings in a selection list.
 
 ### `ZoektDebug`
 Toggle debug mode. When enabled, raw server responses are printed to a detailed window for troubleshooting.
+
+## Statusline
+
+Call `require("zoektnvim").statusline()` to display the active repository/filter scope (returns `""` when no scope is active, or e.g. `[Zoekt: repo1,repo2 | f:\.lua$]`).

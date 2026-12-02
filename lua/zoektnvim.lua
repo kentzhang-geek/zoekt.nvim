@@ -154,6 +154,10 @@ local function fetch_repositories(callback)
   })
 end
 
+local function refresh_statusline()
+  vim.cmd("redrawstatus")
+end
+
 -- Function to set search filter
 actions.set_search_filter = function(filter)
   -- If no filter provided, ask the user
@@ -161,6 +165,7 @@ actions.set_search_filter = function(filter)
     vim.ui.input({ prompt = "Set search filter: ", default = config.SearchFilter }, function(input)
       if input then -- input can be empty to clear the filter
         config.SearchFilter = input
+        refresh_statusline()
         vim.notify("Search filter set to: '" .. input .. "'", vim.log.levels.INFO)
       end
     end)
@@ -169,7 +174,24 @@ actions.set_search_filter = function(filter)
 
   -- Set the filter directly if provided
   config.SearchFilter = filter
+  refresh_statusline()
   vim.notify("Search filter set to: '" .. filter .. "'", vim.log.levels.INFO)
+end
+
+-- Return formatted statusline string for active Zoekt scope (empty when no repo/filter active)
+actions.statusline = function()
+  local parts = {}
+  local repos = get_selected_repos()
+  if #repos > 0 then
+    table.insert(parts, table.concat(repos, ","))
+  end
+  if config.SearchFilter and config.SearchFilter ~= "" then
+    table.insert(parts, config.SearchFilter)
+  end
+  if #parts == 0 then
+    return ""
+  end
+  return "[Zoekt: " .. table.concat(parts, " | ") .. "]"
 end
 
 -- Function to list indexed repositories from Zoekt /api/list
@@ -331,6 +353,7 @@ local function open_repo_multiselect(repos)
     end
     config.SelectedRepos = result
     close_win()
+    refresh_statusline()
     notify_selected_repos(result)
   end
 
@@ -364,6 +387,7 @@ actions.select_repo = function(repo_arg)
   if type(repo_arg) == "table" or (type(repo_arg) == "string" and vim.trim(repo_arg) ~= "") then
     local normalized = normalize_repos(repo_arg)
     config.SelectedRepos = normalized
+    refresh_statusline()
     notify_selected_repos(normalized)
     return
   end
@@ -743,15 +767,15 @@ function M.setup(opts)
   
   vim.api.nvim_create_user_command('ZoektSearch', function(cmd_opts)
     actions.search_code(cmd_opts.args)
-  end, { nargs = "?", desc = "Search code using Zoekt" })
+  end, { nargs = "*", desc = "Search code using Zoekt" })
 
   vim.api.nvim_create_user_command('ZoektSearchBuffer', function(cmd_opts)
     actions.search_code_buffer(cmd_opts.args)
-  end, { nargs = "?", desc = "Search code using Zoekt and show results in a buffer" })
+  end, { nargs = "*", desc = "Search code using Zoekt and show results in a buffer" })
 
   vim.api.nvim_create_user_command('ZoektSetSearchFilter', function(cmd_opts)
     actions.set_search_filter(cmd_opts.args)
-  end, { nargs = "?", desc = "Set search filter for all Zoekt search queries" })
+  end, { nargs = "*", desc = "Set search filter for all Zoekt search queries" })
 
   vim.api.nvim_create_user_command('ZoektListRepos', function()
     actions.list_repos()
